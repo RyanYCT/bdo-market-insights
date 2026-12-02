@@ -2270,7 +2270,7 @@ records (the sessions did not log at the time); dates are the merge dates._
 **Mode:** Autonomous
 **Branch:** `cursor/na-etl-schedule-5450`
 **Phase:** n/a — signed-off NA ETL schedule (ADR-0039)
-**Commits:** this change
+**Commits:** `5b7ddab` — https://github.com/RyanYCT/bdo-market-insights/pull/127
 
 ### Done
 - Add `EnableNaEtlSchedule` (default `false`). Prod samconfig sets `true`.
