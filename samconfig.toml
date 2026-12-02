@@ -32,7 +32,7 @@ region = "us-east-1"
 confirm_changeset = true
 capabilities = "CAPABILITY_NAMED_IAM CAPABILITY_AUTO_EXPAND"
 language_extensions = true
-parameter_overrides = "Stage=dev BdoRegions=tw UseRdsProxy=false"
+parameter_overrides = "Stage=dev BdoRegions=tw EnableNaEtlSchedule=false UseRdsProxy=false"
 
 [prod.deploy.parameters]
 stack_name = "bdo-market-prod"
@@ -42,4 +42,4 @@ region = "us-east-1"
 confirm_changeset = true
 capabilities = "CAPABILITY_NAMED_IAM CAPABILITY_AUTO_EXPAND"
 language_extensions = true
-parameter_overrides = "Stage=prod BdoRegions=tw UseRdsProxy=false"
+parameter_overrides = "Stage=prod BdoRegions=tw EnableNaEtlSchedule=true UseRdsProxy=false"

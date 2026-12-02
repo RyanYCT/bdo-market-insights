@@ -143,6 +143,9 @@ class TestStoreData:
 
         metric_calls: list[dict[str, Any]] = []
         monkeypatch.setattr(mod.metrics, "add_metric", lambda **kw: metric_calls.append(kw))
+        # Keep the shared Powertools dimension set empty. A real add_dimension
+        # with a mocked add_metric never flushes, so the next test would warn.
+        monkeypatch.setattr(mod.metrics, "add_dimension", lambda name, value: None)
 
         event = {
             "region": "tw",
@@ -179,8 +182,56 @@ class TestStoreData:
 
         monkeypatch.setattr(mod.SnapshotRepo, "bulk_insert", staticmethod(boom))
 
+        order: list[tuple[Any, ...]] = []
+        monkeypatch.setattr(
+            mod.metrics,
+            "add_dimension",
+            lambda name, value: order.append(("dim", name, value)),
+        )
+        monkeypatch.setattr(
+            mod.metrics,
+            "add_metric",
+            lambda **kw: order.append(("metric", kw["name"], kw["value"])),
+        )
+
         with pytest.raises(RuntimeError, match="insert failed"):
             mod.handler(_event(), lambda_context)
 
         conn.rollback.assert_called_once()
         conn.commit.assert_not_called()
+        assert order[0] == ("dim", "region", "tw")
+        assert ("metric", "EtlFailedItems", 1) in order
+
+    def test_success_metric_uses_region_dimension(
+        self,
+        load_handler: Callable[[str], ModuleType],
+        lambda_context: Any,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """EtlSuccessfulItems is dimensioned by the execution region."""
+        mod = load_handler("store_data")
+        conn = MagicMock()
+        monkeypatch.setattr(mod.db, "get_connection", lambda: conn)
+        monkeypatch.setattr(mod.ItemRepo, "upsert", staticmethod(lambda c, **kw: None))
+        monkeypatch.setattr(mod.ItemSidRepo, "upsert", staticmethod(lambda c, **kw: None))
+        monkeypatch.setattr(
+            mod.SnapshotRepo, "bulk_insert", staticmethod(lambda c, rows: len(rows))
+        )
+        order: list[tuple[Any, ...]] = []
+        monkeypatch.setattr(
+            mod.metrics,
+            "add_dimension",
+            lambda name, value: order.append(("dim", name, value)),
+        )
+        monkeypatch.setattr(
+            mod.metrics,
+            "add_metric",
+            lambda **kw: order.append(("metric", kw["name"])),
+        )
+
+        event = _event()
+        event["region"] = "na"
+        mod.handler(event, lambda_context)
+
+        assert ("dim", "region", "na") in order
+        assert order.index(("dim", "region", "na")) < order.index(("metric", "EtlSuccessfulItems"))

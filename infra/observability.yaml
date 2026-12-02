@@ -122,6 +122,8 @@ Resources:
   # SLO/design wording says "ABORTED", but a retry-exhausted run terminates as
   # FAILED (ABORTED is a manual stop) and a stuck run as TIMED_OUT, so this
   # alarm sums all three to catch real ETL failures, not just manual aborts.
+  # This alarm stays a machine rollup. It does not split by region. NA health
+  # is EtlNaExecutionFailureAlarm (BdoMarket/EtlExecutionTerminal).
   EtlExecutionFailureAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
@@ -334,9 +336,11 @@ Resources:
   # single-hour blip self-heals next run and stays under the fail-loud fraction,
   # so ExecutionsFailed never fires for it; this alarm catches the SUSTAINED case
   # -- items skipped in >=4 of the last 6 hourly runs -- that would otherwise
-  # thin snapshots invisibly behind a green execution. Matches the default
-  # `service` dimension Powertools attaches. Raise the threshold if a single
-  # chronically-flaky item proves noisy.
+  # thin snapshots invisibly behind a green execution. Powertools adds the
+  # service dimension. fetch-data adds region. This alarm pins region=tw.
+  # Without that pin, TW data would leave this series. The NA alarm is
+  # EtlNaMarketItemsSkippedAlarm. Raise the threshold if one flaky item
+  # proves noisy.
   MarketItemsSkippedAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
@@ -347,6 +351,8 @@ Resources:
       Dimensions:
         - Name: service
           Value: bdo-market-insights
+        - Name: region
+          Value: tw
       Statistic: Sum
       Period: 3600
       EvaluationPeriods: 6
@@ -354,6 +360,125 @@ Resources:
       Threshold: 0
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+  # NA terminal failures. AWS/States cannot split by input region, so this
+  # alarm reads BdoMarket/EtlExecutionTerminal from the reporter Lambda.
+  # It is not the shared machine rollup above.
+  EtlNaExecutionFailureAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub 'bdo-${Stage}-etl-na-execution-failure'
+      AlarmDescription: >-
+        One or more NA ETL executions failed/aborted/timed out in 24h
+        (region-dimensioned; not the shared AWS/States rollup)
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: 1
+      EvaluationPeriods: 1
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+      Metrics:
+        - Id: e_bad
+          Label: NA ETL non-success executions
+          Expression: FILL(m_failed, 0) + FILL(m_aborted, 0) + FILL(m_timedout, 0)
+          ReturnData: true
+        - Id: m_failed
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: BdoMarket
+              MetricName: EtlExecutionTerminal
+              Dimensions:
+                - Name: service
+                  Value: bdo-market-insights
+                - Name: region
+                  Value: na
+                - Name: status
+                  Value: FAILED
+            Period: 86400
+            Stat: Sum
+        - Id: m_aborted
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: BdoMarket
+              MetricName: EtlExecutionTerminal
+              Dimensions:
+                - Name: service
+                  Value: bdo-market-insights
+                - Name: region
+                  Value: na
+                - Name: status
+                  Value: ABORTED
+            Period: 86400
+            Stat: Sum
+        - Id: m_timedout
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: BdoMarket
+              MetricName: EtlExecutionTerminal
+              Dimensions:
+                - Name: service
+                  Value: bdo-market-insights
+                - Name: region
+                  Value: na
+                - Name: status
+                  Value: TIMED_OUT
+            Period: 86400
+            Stat: Sum
+
+  EtlNaMarketItemsSkippedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub 'bdo-${Stage}-etl-na-market-items-skipped'
+      AlarmDescription: >-
+        NA market items skipped (arsha upstream blocked) in >=4 of the last
+        6 hourly ETL runs
+      Namespace: BdoMarket
+      MetricName: MarketItemsSkipped
+      Dimensions:
+        - Name: service
+          Value: bdo-market-insights
+        - Name: region
+          Value: na
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 6
+      DatapointsToAlarm: 4
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+  # TreatMissingData is breaching on purpose. The alarm can show ALARM until
+  # the first successful NA terminal metric exists. Do not change that gate.
+  EtlNaMissingSuccessAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub 'bdo-${Stage}-etl-na-missing-success'
+      AlarmDescription: >-
+        No successful NA ETL terminal execution in 2 hours (missed schedule
+        or fail-before-store)
+      Namespace: BdoMarket
+      MetricName: EtlExecutionTerminal
+      Dimensions:
+        - Name: service
+          Value: bdo-market-insights
+        - Name: region
+          Value: na
+        - Name: status
+          Value: SUCCEEDED
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 2
+      DatapointsToAlarm: 2
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
       AlarmActions: [!Ref AlarmTopic]
       OKActions: [!Ref AlarmTopic]
 
@@ -486,7 +611,8 @@ Resources:
                   [ "AWS/Lambda", "Errors", "FunctionName", "bdo-${Stage}-store-data", { "label": "store-data" } ],
                   [ "AWS/Lambda", "Errors", "FunctionName", "bdo-${Stage}-rollup-daily", { "label": "rollup-daily" } ],
                   [ "AWS/Lambda", "Errors", "FunctionName", "bdo-${Stage}-purge-old-snapshots", { "label": "purge-old-snapshots" } ],
-                  [ "AWS/Lambda", "Errors", "FunctionName", "bdo-${Stage}-migrator", { "label": "migrator" } ]
+                  [ "AWS/Lambda", "Errors", "FunctionName", "bdo-${Stage}-migrator", { "label": "migrator" } ],
+                  [ "AWS/Lambda", "Errors", "FunctionName", "bdo-${Stage}-etl-execution-reporter", { "label": "etl-execution-reporter" } ]
                 ]
               }
             },
@@ -497,15 +623,15 @@ Resources:
             {
               "type": "metric", "x": 0, "y": 21, "width": 12, "height": 6,
               "properties": {
-                "title": "ETL items stored vs failed",
+                "title": "TW ETL items stored vs failed",
                 "region": "${AWS::Region}",
                 "stat": "Sum",
                 "period": 3600,
                 "view": "timeSeries",
                 "metrics": [
-                  [ "BdoMarket", "EtlSuccessfulItems", "service", "bdo-market-insights", { "label": "Successful" } ],
-                  [ "BdoMarket", "EtlFailedItems", "service", "bdo-market-insights", { "label": "Failed" } ],
-                  [ "BdoMarket", "MarketItemsSkipped", "service", "bdo-market-insights", { "label": "Skipped" } ]
+                  [ "BdoMarket", "EtlSuccessfulItems", "service", "bdo-market-insights", "region", "tw", { "label": "Successful" } ],
+                  [ "BdoMarket", "EtlFailedItems", "service", "bdo-market-insights", "region", "tw", { "label": "Failed" } ],
+                  [ "BdoMarket", "MarketItemsSkipped", "service", "bdo-market-insights", "region", "tw", { "label": "Skipped" } ]
                 ]
               }
             },
@@ -525,6 +651,37 @@ Resources:
             },
             {
               "type": "metric", "x": 0, "y": 27, "width": 12, "height": 6,
+              "properties": {
+                "title": "NA ETL items stored vs failed",
+                "region": "${AWS::Region}",
+                "stat": "Sum",
+                "period": 3600,
+                "view": "timeSeries",
+                "metrics": [
+                  [ "BdoMarket", "EtlSuccessfulItems", "service", "bdo-market-insights", "region", "na", { "label": "Successful" } ],
+                  [ "BdoMarket", "EtlFailedItems", "service", "bdo-market-insights", "region", "na", { "label": "Failed" } ],
+                  [ "BdoMarket", "MarketItemsSkipped", "service", "bdo-market-insights", "region", "na", { "label": "Skipped" } ]
+                ]
+              }
+            },
+            {
+              "type": "metric", "x": 12, "y": 27, "width": 12, "height": 6,
+              "properties": {
+                "title": "NA ETL terminal executions",
+                "region": "${AWS::Region}",
+                "stat": "Sum",
+                "period": 3600,
+                "view": "timeSeries",
+                "metrics": [
+                  [ "BdoMarket", "EtlExecutionTerminal", "service", "bdo-market-insights", "region", "na", "status", "SUCCEEDED", { "label": "Succeeded" } ],
+                  [ "BdoMarket", "EtlExecutionTerminal", "service", "bdo-market-insights", "region", "na", "status", "FAILED", { "label": "Failed" } ],
+                  [ "BdoMarket", "EtlExecutionTerminal", "service", "bdo-market-insights", "region", "na", "status", "TIMED_OUT", { "label": "Timed out" } ],
+                  [ "BdoMarket", "EtlExecutionTerminal", "service", "bdo-market-insights", "region", "na", "status", "ABORTED", { "label": "Aborted" } ]
+                ]
+              }
+            },
+            {
+              "type": "metric", "x": 0, "y": 33, "width": 12, "height": 6,
               "properties": {
                 "title": "Insights: summaries generated vs failures",
                 "region": "${AWS::Region}",

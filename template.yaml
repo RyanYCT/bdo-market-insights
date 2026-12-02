@@ -23,6 +23,17 @@ Parameters:
       is the "primary" region, threaded as a scalar to itemRegistry POST
       validation and the icon-path builder. Default [tw] reproduces today's
       single-region behaviour exactly, with zero new cost.
+  EnableNaEtlSchedule:
+    Type: String
+    Default: 'false'
+    AllowedValues:
+      - 'true'
+      - 'false'
+    Description: >
+      When true, the ETL stack creates the NA ETL rule at cron :22 UTC with
+      input region=na. Leave BdoRegions unchanged. Set this false in the same
+      deploy that adds na to BdoRegions, or the physical rule name will collide
+      (ADR-0039). Prod sets true in samconfig.toml. Other stages keep false.
   UseRdsProxy:
     Type: String
     Default: 'false'
@@ -190,6 +201,7 @@ Resources:
         # List crosses the nested-stack boundary as a comma-joined string; the
         # child re-declares BdoRegions as a CommaDelimitedList (ADR-0036).
         BdoRegions: !Join [',', !Ref BdoRegions]
+        EnableNaEtlSchedule: !Ref EnableNaEtlSchedule
         CommonLayerArn: !GetAtt PlatformStack.Outputs.CommonLayerArn
         LambdaSecurityGroupId: !GetAtt NetworkStack.Outputs.LambdaSecurityGroupId
         PrivateSubnetA: !GetAtt NetworkStack.Outputs.PrivateSubnetA

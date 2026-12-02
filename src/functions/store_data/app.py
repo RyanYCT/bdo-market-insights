@@ -6,6 +6,7 @@ reference rows, then bulk-inserts ``market_snapshot`` rows -- all in one
 transaction (FR-5). Snapshot inserts are idempotent on
 ``(region, item_id, sid, snapshot_at)`` so re-runs are safe (NFR-4). A failure
 rolls the whole batch back and re-raises so Step Functions can retry/catch it.
+Item metrics carry a ``region`` dimension.
 """
 
 from __future__ import annotations
@@ -31,6 +32,8 @@ metrics = Metrics(namespace="BdoMarket")
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     """Upsert item + item_sid and bulk-insert snapshots for one batch."""
     region = event["region"]
+    # Record the region dimension on the item metrics for this execution.
+    metrics.add_dimension("region", region)
     snapshot_at = datetime.fromisoformat(event["snapshot_at"])
     items = event["items"]
     records = [Record(**raw) for raw in event.get("records", [])]

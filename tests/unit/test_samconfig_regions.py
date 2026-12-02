@@ -64,3 +64,27 @@ def test_missing_bdoregions_exits(tmp_path: pathlib.Path) -> None:
     )
     with pytest.raises(SystemExit):
         samconfig_regions.regions_for_stage("prod", cfg)
+
+
+def test_reads_named_override(tmp_path: pathlib.Path) -> None:
+    cfg = _write(
+        tmp_path,
+        "[prod.deploy.parameters]\n"
+        'parameter_overrides = "Stage=prod BdoRegions=tw EnableNaEtlSchedule=true"\n',
+    )
+    assert samconfig_regions.override_value("prod", "EnableNaEtlSchedule", cfg) == "true"
+
+
+def test_missing_named_override_exits(tmp_path: pathlib.Path) -> None:
+    cfg = _write(tmp_path, _STRING_FORM)
+    with pytest.raises(SystemExit):
+        samconfig_regions.override_value("prod", "EnableNaEtlSchedule", cfg)
+
+
+def test_committed_stages_keep_tw_and_gate_na_etl_on_prod_only() -> None:
+    """Prod turns on the NA ETL flag. Dev stays false. Neither stage adds na."""
+    root = pathlib.Path(__file__).resolve().parents[2] / "samconfig.toml"
+    assert samconfig_regions.regions_for_stage("dev", root) == ["tw"]
+    assert samconfig_regions.regions_for_stage("prod", root) == ["tw"]
+    assert samconfig_regions.override_value("dev", "EnableNaEtlSchedule", root) == "false"
+    assert samconfig_regions.override_value("prod", "EnableNaEtlSchedule", root) == "true"

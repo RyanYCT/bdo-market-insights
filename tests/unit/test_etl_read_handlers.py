@@ -184,6 +184,42 @@ class TestFetchData:
         with pytest.raises(RuntimeError, match="unfetchable"):
             mod.handler(batch, lambda_context)
 
+    def test_skip_metric_uses_region_dimension(
+        self,
+        load_handler: Callable[[str], ModuleType],
+        lambda_context: Any,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """MarketItemsSkipped carries the batch region, including a clean run."""
+        mod = load_handler("fetch_data")
+        order: list[tuple[Any, ...]] = []
+        monkeypatch.setattr(
+            mod.metrics,
+            "add_dimension",
+            lambda name, value: order.append(("dim", name, value)),
+        )
+        monkeypatch.setattr(
+            mod.metrics,
+            "add_metric",
+            lambda **kw: order.append(("metric", kw["name"], kw["value"])),
+        )
+
+        def fake_fetch(self: Any, item_ids: list[int]) -> FetchOutcome:
+            return FetchOutcome([[_arsha_item(item_ids[0])]], [])
+
+        monkeypatch.setattr(mod.ArshaClient, "fetch_raw_resilient", fake_fetch)
+        batch = {
+            "region": "na",
+            "snapshot_at": "2026-06-01T05:00:00+00:00",
+            "items": [{"id": 11608, "name": "X"}],
+        }
+        mod.handler(batch, lambda_context)
+
+        assert ("dim", "region", "na") in order
+        dim_at = order.index(("dim", "region", "na"))
+        metric_at = order.index(("metric", "MarketItemsSkipped", 0))
+        assert dim_at < metric_at
+
 
 # ---------------------------------------------------------------------------
 # cleanData
