@@ -2293,3 +2293,23 @@ records (the sessions did not log at the time); dates are the merge dates._
   change. The per-region minute map is still deferred (ADR-0036).
 - The state machine still has no `TimeoutSeconds`.
 
+---
+
+## 2026-12-03 — Clear the CI audit failure
+
+**Agent:** Cursor (Grok)
+**Mode:** Autonomous
+**Branch:** `cursor/na-etl-schedule-5450`
+**Phase:** n/a — follow-up on PR #127
+**Commits:** this change
+
+### Done
+- Raise the dev pins for certifi, filelock, graphql-core, joserfc, msgpack,
+  setuptools, and werkzeug past the advisories that failed `pip-audit`.
+
+### Decisions
+- no ADR — lockfile pins only
+
+### Deferred / open questions
+- None.
+

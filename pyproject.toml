@@ -26,16 +26,33 @@ dev = [
     # (fixed in 26.2) so the CI audit job stays green.
     "pip>=26.2",
     # setuptools is pulled in transitively as the venv seed; pin past
-    # PYSEC-2026-3447 (fixed in 83.0.0) so the CI audit job stays green.
+    # PYSEC-2026-3447 (fixed in 83.0.0) and GHSA-xmj3-9gf7-h52w (fixed in
+    # 84.1.0) so the CI audit job stays green.
     # Not a runtime dependency (absent from the bdo-common layer).
-    "setuptools>=83.0.0",
+    "setuptools>=84.1.0",
     # cryptography is transitive via moto[all] -> joserfc; pin past
     # PYSEC-2026-3552 (fixed in 50.0.0) so the CI audit job stays green.
     # Not a runtime dependency (absent from the bdo-common layer).
     "cryptography>=50.0.0",
     # msgpack is transitive via pip-audit -> cachecontrol; pin past
-    # GHSA-6v7p-g79w-8964 (fixed in 1.2.1). Not a runtime dependency.
-    "msgpack>=1.2.1",
+    # GHSA-6v7p-g79w-8964 (fixed in 1.2.1) and CVE-2026-114613 (fixed in
+    # 1.2.3). Not a runtime dependency.
+    "msgpack>=1.2.3",
+    # certifi is transitive via requests; pin past PYSEC-2026-4320 (fixed
+    # in 2026.10.18). Not a runtime dependency.
+    "certifi>=2026.10.18",
+    # filelock is transitive via the dev tooling; pin past the 2026
+    # filelock CVEs (fixed in 4.2.1). Not a runtime dependency.
+    "filelock>=4.2.1",
+    # graphql-core is transitive via moto; pin past CVE-2026-75507 and
+    # CVE-2026-75508 (fixed in 3.2.12). Not a runtime dependency.
+    "graphql-core>=3.2.12",
+    # joserfc is transitive via moto; pin past CVE-2026-119283 and
+    # CVE-2026-119284 (fixed in 1.7.6). Not a runtime dependency.
+    "joserfc>=1.7.6",
+    # werkzeug is transitive via moto; pin past PYSEC-2026-4312 (fixed
+    # in 3.1.9). Not a runtime dependency.
+    "werkzeug>=3.1.9",
     # pydantic-settings is transitive via moto[all] -> openapi-spec-validator;
     # pin past GHSA-4xgf-cpjx-pc3j (fixed in 2.14.2). Not a runtime dependency.
     "pydantic-settings>=2.14.2",
