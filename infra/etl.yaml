@@ -4,11 +4,12 @@ AWSTemplateFormatVersion: '2010-09-09'
 # below from the BdoRegions list.
 Transform: [AWS::LanguageExtensions, AWS::Serverless-2016-10-31]
 Description: >
-  ETL pipeline for bdo-market-insights: six ETL functions, the Step Functions
-  state machine, one hourly EventBridge schedule per active region (generated
-  from BdoRegions), and the daily retention sweep. The shared bdo-common Lambda
-  layer is owned by the platform stack (ADR-0032) and passed in via
-  CommonLayerArn.
+  ETL pipeline for bdo-market-insights. It contains the ETL functions, the
+  Step Functions state machine, one hourly EventBridge schedule per active
+  region (generated from BdoRegions), and the daily retention sweep.
+  EnableNaEtlSchedule adds the NA ETL rule (ADR-0039). A reporter Lambda
+  emits the per-region terminal metric. The shared bdo-common Lambda layer
+  is owned by the platform stack (ADR-0032) and passed in via CommonLayerArn.
 
 Parameters:
   Stage:
@@ -27,6 +28,14 @@ Parameters:
       comma-joined string. One hourly ETL schedule is generated per entry;
       element 0 is the primary region used only for the scalar BDO_REGION env
       default (per-execution region is carried in the schedule input).
+  EnableNaEtlSchedule:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: >
+      When true, create the NA ETL rule (cron :22 UTC, input region=na)
+      in addition to the BdoRegions rules. Set this false when you add na to
+      BdoRegions, or the physical rule name will collide.
   LambdaSecurityGroupId:
     Type: AWS::EC2::SecurityGroup::Id
     Description: SG for in-VPC Lambdas (egress to RDS)
@@ -75,6 +84,7 @@ Parameters:
 
 Conditions:
   DoAutoMigrate: !Equals [!Ref AutoMigrate, 'true']
+  CreateNaEtlSchedule: !Equals [!Ref EnableNaEtlSchedule, 'true']
 
 Globals:
   Function:
@@ -403,6 +413,36 @@ Resources:
           Done:
             Type: Succeed
 
+  # Reports each terminal ETL execution as BdoMarket/EtlExecutionTerminal.
+  # The dimensions are service (Powertools default), region (execution input),
+  # and status. This function sits beside the state machine. It is not a
+  # second machine and it does not change the ASL. AWS/States has no input
+  # region, so this metric is the per-region terminal signal (ADR-0039).
+  EtlExecutionReporterFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub 'bdo-${Stage}-etl-execution-reporter'
+      CodeUri: ../src/functions/etl_execution_reporter
+      Handler: app.handler
+      Events:
+        ExecutionStatus:
+          Type: EventBridgeRule
+          Properties:
+            RuleName: !Sub 'bdo-${Stage}-etl-execution-status'
+            Pattern:
+              source:
+                - aws.states
+              detail-type:
+                - Step Functions Execution Status Change
+              detail:
+                status:
+                  - SUCCEEDED
+                  - FAILED
+                  - TIMED_OUT
+                  - ABORTED
+                stateMachineArn:
+                  - !Ref EtlStateMachine
+
   # ──────────────────────────────────────────────
   # Per-region hourly triggers (ADR-0036)
   # ──────────────────────────────────────────────
@@ -437,6 +477,9 @@ Resources:
   # &{RegionName} in the logical id strips non-alphanumerics (e.g. console_eu ->
   # consoleeu) so the id stays valid; ${RegionName} in the rule name/input keeps
   # the exact region string.
+  # The explicit NA rule below is the exception (ADR-0039). It uses minute :22
+  # and EnableNaEtlSchedule gates it. Do not add na to this loop while that
+  # rule exists. The physical name would collide.
   'Fn::ForEach::EtlSchedules':
     - RegionName
     - !Ref BdoRegions
@@ -456,6 +499,31 @@ Resources:
               Arn: !Ref EtlStateMachine
               RoleArn: !GetAtt EtlScheduleRole.Arn
               Input: !Sub '{"region": "${RegionName}"}'
+
+  # Explicit NA ETL schedule. It is not generated from BdoRegions, so the
+  # insights rules stay off and the ForEach minute stays :07 for TW.
+  # Hard-code the enum value "na". Do not read the region from a parameter.
+  #
+  # Collision warning: a later BdoRegions value of tw,na must set
+  # EnableNaEtlSchedule to false in the same deploy. ForEach logical id
+  # EtlSchedulena uses the same physical name. To keep minute :22 after that
+  # promotion, add the deferred per-region minute map (ADR-0036). Do not fall
+  # back to the ForEach cron :07. See ADR-0039.
+  EtlScheduleNa:
+    Type: AWS::Events::Rule
+    Condition: CreateNaEtlSchedule
+    Properties:
+      Name: !Sub 'bdo-${Stage}-etl-na'
+      ScheduleExpression: cron(22 * * * ? *)
+      # ENABLED in the template. Run one manual NA execution before the prod
+      # deploy. Do not leave this rule DISABLED.
+      State: ENABLED
+      Description: Hourly market snapshot ingestion for na (FR-1)
+      Targets:
+        - Id: etl-na
+          Arn: !Ref EtlStateMachine
+          RoleArn: !GetAtt EtlScheduleRole.Arn
+          Input: '{"region": "na"}'
 
   # ──────────────────────────────────────────────
   # Log groups — co-located with their functions (ADR-0030). Created here so
@@ -508,6 +576,12 @@ Resources:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub '/aws/lambda/bdo-${Stage}-admin-query'
+      RetentionInDays: !Ref LogRetentionInDays
+
+  EtlExecutionReporterLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/bdo-${Stage}-etl-execution-reporter'
       RetentionInDays: !Ref LogRetentionInDays
 
 Outputs:

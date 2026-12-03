@@ -417,11 +417,15 @@ any providers"*.
 
 ## Daily operations
 
-ETL runs hourly via EventBridge (one execution per active region). Monitor
-health from the CloudWatch dashboard:
+ETL runs hourly via EventBridge. TW is the active region and starts at
+minute :07. NA starts at minute :22 when `EnableNaEtlSchedule` is true
+(ADR-0039). Monitor health from the CloudWatch dashboard. Item metrics use
+a `region` dimension.
 
-- **BdoMarket/EtlSuccessfulItems** — items processed without error.
-- **BdoMarket/EtlFailedItems** — items that failed in the current run.
+- **BdoMarket/EtlSuccessfulItems** — items stored, dimension `region`.
+- **BdoMarket/EtlFailedItems** — items that failed, dimension `region`.
+- **BdoMarket/MarketItemsSkipped** — items dropped upstream, dimension `region`.
+- **BdoMarket/EtlExecutionTerminal** — terminal executions, dimensions `region` and `status`.
 
 The Step Functions console shows full execution history, per-state input/output,
 and retry behaviour.
@@ -917,7 +921,47 @@ across tagged releases — no workflow edit needed.
   so the "API Stage not found" race on a fresh-create deploy is handled; enabling
   on an existing stack (the usual prod case) is a plain update.
 
+### NA ETL schedule only
+
+- **Purpose:** Ingest NA market snapshots without NA insights schedules.
+- **When:** You want NA rows and `active: false` on `/v1/meta`. You do not want NA insights or a Discord post.
+- **Preconditions:** `BdoRegions` stays `tw`. Run one successful manual NA execution from Lambda egress before the prod deploy.
+- **Risk:** low (one extra hourly execution). The missing-success alarm can show ALARM until the first success.
+- **Reversible:** set `EnableNaEtlSchedule=false` and deploy (ADR-0039).
+
+`EnableNaEtlSchedule` in `samconfig.toml` creates rule `bdo-<stage>-etl-na`.
+The cron is `cron(22 * * * ? *)` UTC. The input is `{"region": "na"}`.
+The rule uses the existing state machine and `bdo-<stage>-etl-schedule-role`.
+
+#### Steps
+
+1. Set the flag for the stage in `samconfig.toml`. Prod is `true`. Other stages stay `false`.
+   ```toml
+   # [prod.deploy.parameters]
+   parameter_overrides = "Stage=prod BdoRegions=tw EnableNaEtlSchedule=true UseRdsProxy=false"
+   ```
+2. Deploy with `make deploy` or the release-tag CI path. Do not edit the rule in the console.
+
+#### Verify
+
+- Rule `bdo-<stage>-etl-na` is `ENABLED`.
+- The next `:22` UTC run starts one execution with input `{"region": "na"}`.
+- `/v1/meta` shows data-bearing `na` with `active: false`.
+- NA alarms return to OK after the first success. The missing-success alarm can show ALARM until that point.
+
+#### Rollback
+
+Set `EnableNaEtlSchedule=false` in `samconfig.toml` and deploy. CloudFormation
+deletes `bdo-<stage>-etl-na` only. NA rows remain until the 90-day purge.
+
+#### Collision
+
+Do not set `BdoRegions=tw,na` while the flag is true. ForEach also names its
+rule `bdo-<stage>-etl-na`. Set the flag to false in that same deploy.
+
 ### Region activation (multi-region readiness)
+
+> Do not add `na` to `BdoRegions` while `EnableNaEtlSchedule` is true. Set the flag to false in the same deploy. The two rules share one physical name (ADR-0039).
 
 - **Purpose:** Activate an additional server region's full pipeline set — one
   hourly ETL schedule and one daily + one weekly insights schedule — declaratively
@@ -937,7 +981,7 @@ cost. Activation is a gated, explicit step (readiness is delivered without it).
    source of truth — do not hardcode it in `ci.yml` or the Makefile).
    ```toml
    # [prod.deploy.parameters]
-   parameter_overrides = "Stage=prod BdoRegions=tw,na UseRdsProxy=false"
+   parameter_overrides = "Stage=prod BdoRegions=tw,na EnableNaEtlSchedule=false UseRdsProxy=false"
    ```
 2. Deploy. CI first validates the list (unique + every entry in the enum) via
    `scripts/validate_regions.py`, then a full-state deploy creates the
@@ -981,7 +1025,7 @@ curl -s -H "x-api-key: <KEY>" \
 #### Rollback (deactivate)
 ```toml
 # [prod.deploy.parameters] — drop the region
-parameter_overrides = "Stage=prod BdoRegions=tw UseRdsProxy=false"
+parameter_overrides = "Stage=prod BdoRegions=tw EnableNaEtlSchedule=false UseRdsProxy=false"
 ```
 ```sh
 make deploy STAGE=prod
@@ -993,7 +1037,8 @@ the 90-day purge ages them out.
 #### Notes
 - All per-region rules for a pipeline fire on the same cron minute (`:07` for
   ETL), so activation multiplies instantaneous upstream load; fine at the target
-  region count (ADR-0036).
+  region count (ADR-0036). The explicit NA ETL rule uses minute `:22` and is
+  not part of this fan-out (ADR-0039). Set its flag to false before you add `na`.
 - The CI region guard runs on every push, so an out-of-enum or duplicate region
   fails the build before any deploy.
 

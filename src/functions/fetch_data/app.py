@@ -11,7 +11,8 @@ resilient (adaptive bisect): individually blocked items are dropped and
 reported rather than failing the whole batch, and whatever was fetched is
 passed downstream to be stored -- a dropped item simply has no snapshot for
 this hour (surfaced by the ``MarketItemsSkipped`` metric and, if the drops
-persist, the sustained skip alarm). The stage fails loud only when *nothing*
+persist, the sustained skip alarm). The metric carries a ``region`` dimension.
+The stage fails loud only when *nothing*
 could be fetched (arsha broadly down): there is no partial data to preserve and
 it warrants immediate visibility via the ``ExecutionsFailed`` alarm.
 """
@@ -42,6 +43,9 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     client = ArshaClient(region=region)
     payloads, failed_ids = client.fetch_raw_resilient(item_ids)
 
+    # Add the region dimension before the metric. The TW skip alarm watches
+    # region=tw. A series with no region would stop matching that alarm.
+    metrics.add_dimension("region", region)
     metrics.add_metric(name="MarketItemsSkipped", unit=MetricUnit.Count, value=len(failed_ids))
 
     # Fail loud only when nothing at all could be fetched for a non-empty batch

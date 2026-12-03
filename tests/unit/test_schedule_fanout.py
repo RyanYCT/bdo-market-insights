@@ -7,10 +7,12 @@ directly on the templates:
 
 * **P1 (readiness / default-off):** the default ``BdoRegions=[tw]`` expands to
   exactly the baseline set that exists today -- one hourly ETL rule, one daily
-  and one weekly insights rule, all ``region=tw`` -- and no others.
+  and one weekly insights rule, all ``region=tw`` -- and no others. The gated
+  NA rule (``EnableNaEtlSchedule``, default ``false``) is not in that set.
 * **P2 (fan-out):** an N-region list expands to exactly N hourly ETL rules, N
   daily and N weekly insights rules, each carrying its own list entry as the
-  input ``region``.
+  input ``region``. The property keeps ``EnableNaEtlSchedule`` false so the
+  explicit ``:22`` rule does not collide with a ForEach ``na`` entry.
 
 The expansion is driven through cfn-lint's ``AWS::LanguageExtensions`` transform
 (the same one CloudFormation/``sam validate`` run), overriding the
@@ -60,18 +62,93 @@ _ENUM_REGIONS = [
 ]
 
 
-def _expand(template_path: Path, regions: list[str]) -> dict[str, Any]:
+def _parameter_defaults(template: dict[str, Any]) -> dict[str, Any]:
+    """Return parameter defaults from a loaded template."""
+    defaults: dict[str, Any] = {}
+    for name, spec in template.get("Parameters", {}).items():
+        if isinstance(spec, dict) and "Default" in spec:
+            defaults[name] = spec["Default"]
+    return defaults
+
+
+def _eval_value(node: Any, defaults: dict[str, Any]) -> Any:
+    """Resolve a ``Ref`` to a parameter default. Leave other nodes as-is."""
+    if isinstance(node, dict) and set(node) == {"Ref"}:
+        ref = node["Ref"]
+        if ref not in defaults:
+            raise AssertionError(f"parameter {ref} has no default")
+        return defaults[ref]
+    return node
+
+
+def _eval_condition_expr(expr: Any, defaults: dict[str, Any], conditions: dict[str, Any]) -> bool:
+    """Evaluate a small CloudFormation condition (Equals / Not / And / Or)."""
+    if isinstance(expr, str):
+        if expr not in conditions:
+            raise AssertionError(f"unknown condition {expr}")
+        return _eval_condition_expr(conditions[expr], defaults, conditions)
+    if not isinstance(expr, dict) or len(expr) != 1:
+        raise AssertionError(f"unsupported condition node: {expr!r}")
+    key, body = next(iter(expr.items()))
+    if key == "Fn::Equals":
+        left, right = body
+        return bool(_eval_value(left, defaults) == _eval_value(right, defaults))
+    if key == "Fn::Not":
+        inner = body[0] if isinstance(body, list) else body
+        return not _eval_condition_expr(inner, defaults, conditions)
+    if key == "Fn::And":
+        return all(_eval_condition_expr(item, defaults, conditions) for item in body)
+    if key == "Fn::Or":
+        return any(_eval_condition_expr(item, defaults, conditions) for item in body)
+    raise AssertionError(f"unsupported condition intrinsic: {key}")
+
+
+def _active_resources(template: dict[str, Any], defaults: dict[str, Any]) -> dict[str, Any]:
+    """Drop resources whose CloudFormation condition is false.
+
+    ``Fn::ForEach`` expansion keeps conditional resources in the template.
+    CloudFormation omits them when the condition is false. P1 counts rules
+    CloudFormation would create, so this filter applies the same cut.
+    """
+    conditions = template.get("Conditions", {})
+    resolved = {
+        name: _eval_condition_expr(expr, defaults, conditions) for name, expr in conditions.items()
+    }
+    resources: dict[str, Any] = {}
+    for name, body in template.get("Resources", {}).items():
+        if not isinstance(body, dict) or "Condition" not in body:
+            resources[name] = body
+            continue
+        condition_name = body["Condition"]
+        if not isinstance(condition_name, str) or condition_name not in resolved:
+            raise AssertionError(f"resource {name} uses unknown condition {condition_name!r}")
+        if resolved[condition_name]:
+            resources[name] = body
+    template["Resources"] = resources
+    return template
+
+
+def _expand(
+    template_path: Path,
+    regions: list[str],
+    *,
+    enable_na_etl_schedule: str | None = None,
+) -> dict[str, Any]:
     """Expand ``Fn::ForEach`` in a template for a given ``BdoRegions`` list.
 
     Overrides the ``BdoRegions`` parameter default with the comma-joined
     ``regions`` and runs the language-extensions transform, returning the
-    resolved template dict.
+    resolved template dict. Resources whose condition is false are removed.
+    ``enable_na_etl_schedule`` overrides the ETL template flag when set.
     """
     template_dict = cfn_yaml.load(str(template_path))
     template_dict["Parameters"]["BdoRegions"]["Default"] = ",".join(regions)
+    if enable_na_etl_schedule is not None:
+        template_dict["Parameters"]["EnableNaEtlSchedule"]["Default"] = enable_na_etl_schedule
+    defaults = _parameter_defaults(template_dict)
     cfn = Template(str(template_path), copy.deepcopy(template_dict), regions=["us-east-1"])
     _, transformed = _Transform().transform(cfn)
-    return cast("dict[str, Any]", transformed)
+    return _active_resources(cast("dict[str, Any]", transformed), defaults)
 
 
 def _event_rules(template: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -108,9 +185,56 @@ def test_foreach_templates_lint_clean(template: Path) -> None:
 def test_etl_default_tw_is_baseline() -> None:
     rules = _event_rules(_expand(_ETL, ["tw"]))
     assert len(rules) == 1
+    assert "EtlScheduleNa" not in rules
     (rule,) = rules.values()
     assert rule["Properties"]["ScheduleExpression"] == "cron(7 * * * ? *)"
     assert _rule_input(rule) == {"region": "tw"}
+
+
+def test_etl_na_schedule_when_enabled() -> None:
+    """The gated rule is the :22 NA schedule and does not replace the TW rule."""
+    rules = _event_rules(_expand(_ETL, ["tw"], enable_na_etl_schedule="true"))
+    assert set(rules) == {"EtlScheduletw", "EtlScheduleNa"}
+
+    na = rules["EtlScheduleNa"]["Properties"]
+    assert na["ScheduleExpression"] == "cron(22 * * * ? *)"
+    assert na["State"] == "ENABLED"
+    assert na["Description"] == "Hourly market snapshot ingestion for na (FR-1)"
+    assert na["Name"] == {"Fn::Sub": "bdo-${Stage}-etl-na"}
+    target = na["Targets"][0]
+    assert target["Id"] == "etl-na"
+    assert target["Input"] == '{"region": "na"}'
+    assert "DeadLetterConfig" not in target
+    assert "RetryPolicy" not in target
+
+    tw = rules["EtlScheduletw"]["Properties"]
+    assert tw["ScheduleExpression"] == "cron(7 * * * ? *)"
+    assert _rule_input(rules["EtlScheduletw"]) == {"region": "tw"}
+    assert target["RoleArn"] == tw["Targets"][0]["RoleArn"]
+    assert target["Arn"] == tw["Targets"][0]["Arn"]
+
+
+def test_na_in_bdoregions_stays_on_foreach_cron_while_flag_is_false() -> None:
+    """Flag false keeps a single :07 rule for na. The explicit :22 rule is off."""
+    rules = _event_rules(_expand(_ETL, ["tw", "na"]))
+    assert len(rules) == 2
+    na_rules = [rule for rule in rules.values() if _rule_input(rule) == {"region": "na"}]
+    assert len(na_rules) == 1
+    assert na_rules[0]["Properties"]["ScheduleExpression"] == "cron(7 * * * ? *)"
+
+
+def test_na_flag_and_bdoregions_na_share_one_physical_name() -> None:
+    """Document the collision: both rules want bdo-${Stage}-etl-na."""
+    rules = _event_rules(_expand(_ETL, ["tw", "na"], enable_na_etl_schedule="true"))
+    na_names = [
+        rule["Properties"]["Name"]
+        for rule in rules.values()
+        if rule["Properties"]["Name"] == {"Fn::Sub": "bdo-${Stage}-etl-na"}
+    ]
+    assert na_names == [
+        {"Fn::Sub": "bdo-${Stage}-etl-na"},
+        {"Fn::Sub": "bdo-${Stage}-etl-na"},
+    ]
 
 
 def test_insights_default_tw_is_baseline() -> None:

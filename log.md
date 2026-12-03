@@ -2262,3 +2262,54 @@ records (the sessions did not log at the time); dates are the merge dates._
 - Optional cleanup: rename `ActionsDispatcher` → `ActionsExecutor` (it currently
   collides conceptually with the core `Dispatcher`).
 
+---
+
+## 2026-12-02 — Gated NA ETL schedule
+
+**Agent:** Cursor (Grok)
+**Mode:** Autonomous
+**Branch:** `cursor/na-etl-schedule-5450`
+**Phase:** n/a — signed-off NA ETL schedule (ADR-0039)
+**Commits:** `5b7ddab` — https://github.com/RyanYCT/bdo-market-insights/pull/127
+
+### Done
+- Add `EnableNaEtlSchedule` (default `false`). Prod samconfig sets `true`.
+  Dev stays `false`. `BdoRegions` stays `tw`.
+- Add rule `bdo-${Stage}-etl-na` at `cron(22 * * * ? *)` with input
+  `{"region": "na"}`. It reuses the ETL state machine and `EtlScheduleRole`.
+- Add a `region` dimension on the three ETL item metrics. Pin the TW skip
+  alarm to `region=tw`.
+- Add the execution-status reporter and the three NA alarms. Update the
+  dashboard so the old undimensioned series do not go stale.
+- Thread the flag through the Makefile and the CI prod deploy from
+  `samconfig.toml`.
+
+### Decisions
+- Gated explicit NA rule instead of `BdoRegions=tw,na` → ADR-0039
+
+### Deferred / open questions
+- Deploy and the manual NA `StartExecution` stay out of this change.
+- A later `BdoRegions=tw,na` deploy must set the flag false in the same
+  change. The per-region minute map is still deferred (ADR-0036).
+- The state machine still has no `TimeoutSeconds`.
+
+---
+
+## 2026-12-03 — Clear the CI audit failure
+
+**Agent:** Cursor (Grok)
+**Mode:** Autonomous
+**Branch:** `cursor/na-etl-schedule-5450`
+**Phase:** n/a — follow-up on PR #127
+**Commits:** this change
+
+### Done
+- Raise the dev pins for certifi, filelock, graphql-core, joserfc, msgpack,
+  setuptools, and werkzeug past the advisories that failed `pip-audit`.
+
+### Decisions
+- no ADR — lockfile pins only
+
+### Deferred / open questions
+- None.
+
