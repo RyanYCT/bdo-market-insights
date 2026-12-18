@@ -67,7 +67,7 @@ Parameters:
       Start the data bootstrap (catalog -> tracked seed -> icons) once on a fresh
       environment's first create, if the items table is empty (ADR-0028).
       `make bootstrap` runs it on demand regardless.
-  # These four are resolved from SSM Parameter Store at deploy (ADR-0024): the
+  # These are resolved from SSM Parameter Store at deploy (ADR-0024): the
   # value passed in is an SSM key path, CloudFormation substitutes the stored
   # value, and that value is passed down to the child stacks. Real hosts live in
   # SSM (see `make seed-config`), never in committed config; "none" is the
@@ -97,6 +97,32 @@ Parameters:
       SSM key holding the custom CDN hostname (serves icons + the catalog
       artifact), or "none" for the default CloudFront domain. Resolved from SSM
       at deploy. (SSM key kept as icon-domain-name for continuity, ADR-0032.)
+  SharedApiDomainName:
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /bdo-market-insights/dev/domain/shared-api-domain-name
+    Description: >
+      SSM key holding an existing shared API Gateway custom domain hostname
+      (e.g. api.shared.example.com), or "none" to skip the shared
+      BasePathMapping. Resolved from SSM at deploy.
+  SharedApiBasePath:
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /bdo-market-insights/dev/domain/shared-api-base-path
+    Description: >
+      SSM key holding the base path under SharedApiDomainName (e.g. "bdo").
+      Resolved from SSM at deploy; seed to "bdo" even when the shared domain is
+      still "none" so a later enable does not need a second seed.
+  SecondaryCdnDomainName:
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /bdo-market-insights/dev/domain/secondary-cdn-domain-name
+    Description: >
+      SSM key holding an optional second CloudFront alias hostname, or "none".
+      Resolved from SSM at deploy.
+  SecondaryCdnHostedZoneId:
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /bdo-market-insights/dev/domain/secondary-cdn-hosted-zone-id
+    Description: >
+      SSM key holding the Route 53 hosted zone id for SecondaryCdnDomainName,
+      or "none". Resolved from SSM at deploy.
   BedrockModelId:
     Type: String
     Default: 'us.amazon.nova-lite-v1:0'
@@ -260,6 +286,8 @@ Resources:
         LambdaRdsAuthRoleArn: !GetAtt DataStack.Outputs.LambdaRdsAuthRoleArn
         ApiDomainName: !Ref ApiDomainName
         HostedZoneId: !Ref HostedZoneId
+        SharedApiDomainName: !Ref SharedApiDomainName
+        SharedApiBasePath: !Ref SharedApiBasePath
         # CDN base URL from the cdn stack -> itemRegistry ICON_BASE_URL, so
         # /v1/items icon_url resolves once deployed (ADR-0023/0032).
         IconBaseUrl: !GetAtt CdnStack.Outputs.BaseUrl
@@ -301,6 +329,8 @@ Resources:
         # SSM key kept as icon-domain-name (ADR-0032); value is the CDN host.
         CdnDomainName: !Ref IconDomainName
         HostedZoneId: !Ref HostedZoneId
+        SecondaryCdnDomainName: !Ref SecondaryCdnDomainName
+        SecondaryCdnHostedZoneId: !Ref SecondaryCdnHostedZoneId
         LogRetentionInDays: !Ref LogRetentionInDays
 
   IconsStack:

@@ -68,6 +68,23 @@ Parameters:
       Route 53 hosted zone ID for the parent domain (e.g. example.com). The zone
       is shared infrastructure owned elsewhere; this stack only adds its own
       cert/record, never the zone (ADR-0013). Required when ApiDomainName is set.
+  SharedApiDomainName:
+    Type: String
+    Default: 'none'
+    Description: >
+      Hostname of an *existing* API Gateway custom domain owned elsewhere
+      (e.g. api.example.com from a shared foundation stack). When set, this
+      stack adds only a BasePathMapping onto that domain — it does NOT create a
+      DomainName, cert, or DNS record. Independent of ApiDomainName so both can
+      run in parallel during a migration. "none" disables. Resolved from SSM by
+      the parent (ADR-0024).
+  SharedApiBasePath:
+    Type: String
+    Default: 'bdo'
+    Description: >
+      Base path under SharedApiDomainName (no leading slash), e.g. "bdo" so
+      clients hit https://api.example.com/bdo/v1/.... Ignored when
+      SharedApiDomainName is "none".
   IconBaseUrl:
     Type: String
     Default: ''
@@ -94,6 +111,10 @@ Conditions:
   # Custom domain is opt-in: only built when a hostname is supplied ("none"
   # is the SSM sentinel for disabled — ADR-0024).
   HasCustomDomain: !Not [!Equals [!Ref ApiDomainName, 'none']]
+  # Shared front-door mapping: independent of HasCustomDomain so an exclusive
+  # hostname (e.g. api.example.com) and a path on a shared domain
+  # (e.g. api.shared.example.com/bdo) can coexist during migration.
+  HasSharedApiDomain: !Not [!Equals [!Ref SharedApiDomainName, 'none']]
   # Public demo key is opt-in: only built when explicitly enabled.
   HasDemoKey: !Equals [!Ref EnableDemoKey, 'true']
 
@@ -227,6 +248,24 @@ Resources:
       AliasTarget:
         DNSName: !GetAtt ApiDomain.RegionalDomainName
         HostedZoneId: !GetAtt ApiDomain.RegionalHostedZoneId
+
+  # ──────────────────────────────────────────────
+  # Shared front-door mapping — optional, independent of HasCustomDomain.
+  # Attaches this RestApi+stage under an externally owned DomainName (string),
+  # e.g. api.shared.example.com with BasePath "bdo". Does not create
+  # DomainName/cert/DNS.
+  # ──────────────────────────────────────────────
+  SharedApiBasePathMapping:
+    Type: AWS::ApiGateway::BasePathMapping
+    Condition: HasSharedApiDomain
+    # Same stage-ordering guard as DemoUsagePlan: the SAM-generated stage must
+    # exist before a mapping can reference it on a fresh create.
+    DependsOn: BdoApiStage
+    Properties:
+      DomainName: !Ref SharedApiDomainName
+      BasePath: !Ref SharedApiBasePath
+      RestApiId: !Ref BdoApi
+      Stage: !Ref Stage
 
   # ──────────────────────────────────────────────
   # itemRegistry — DynamoDB registry, not in VPC (FR-8..12)
@@ -423,6 +462,15 @@ Outputs:
     Value: !Sub 'https://${ApiDomainName}/v1'
     Export:
       Name: !Sub '${AWS::StackName}-CustomApiUrl'
+
+  SharedCustomApiUrl:
+    Condition: HasSharedApiDomain
+    Description: >
+      Shared front-door base URL (path-prefixed) for the /v1 API, e.g.
+      https://api.shared.example.com/bdo/v1 (requires x-api-key header).
+    Value: !Sub 'https://${SharedApiDomainName}/${SharedApiBasePath}/v1'
+    Export:
+      Name: !Sub '${AWS::StackName}-SharedCustomApiUrl'
 
   DemoApiKeyId:
     Condition: HasDemoKey
