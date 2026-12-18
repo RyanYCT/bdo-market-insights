@@ -37,7 +37,7 @@ MIGRATIONS_FINGERPRINT := $(shell find migrations/versions -type f -name '*.py' 
 
 # Recursively expanded (=) so the samconfig reads resolve only when the deploy
 # recipe references them, not at parse time for every target.
-DEPLOY_PARAMS = Stage=$(STAGE) BdoRegions=$(BDO_REGIONS) EnableNaEtlSchedule=$(ENABLE_NA_ETL_SCHEDULE) ApiVersion=$(API_VERSION) UseRdsProxy=$(USE_RDS_PROXY) AutoMigrate=$(AUTO_MIGRATE) MigrationsFingerprint=$(MIGRATIONS_FINGERPRINT) AutoBootstrap=$(AUTO_BOOTSTRAP) EnableDemoKey=/bdo-market-insights/$(STAGE)/api-gateway/enable-demo-key ApiDomainName=/bdo-market-insights/$(STAGE)/domain/api-domain-name IconDomainName=/bdo-market-insights/$(STAGE)/domain/icon-domain-name HostedZoneId=/bdo-market-insights/$(STAGE)/domain/hosted-zone-id
+DEPLOY_PARAMS = Stage=$(STAGE) BdoRegions=$(BDO_REGIONS) EnableNaEtlSchedule=$(ENABLE_NA_ETL_SCHEDULE) ApiVersion=$(API_VERSION) UseRdsProxy=$(USE_RDS_PROXY) AutoMigrate=$(AUTO_MIGRATE) MigrationsFingerprint=$(MIGRATIONS_FINGERPRINT) AutoBootstrap=$(AUTO_BOOTSTRAP) EnableDemoKey=/bdo-market-insights/$(STAGE)/api-gateway/enable-demo-key ApiDomainName=/bdo-market-insights/$(STAGE)/domain/api-domain-name IconDomainName=/bdo-market-insights/$(STAGE)/domain/icon-domain-name HostedZoneId=/bdo-market-insights/$(STAGE)/domain/hosted-zone-id SharedApiDomainName=/bdo-market-insights/$(STAGE)/domain/shared-api-domain-name SharedApiBasePath=/bdo-market-insights/$(STAGE)/domain/shared-api-base-path SecondaryCdnDomainName=/bdo-market-insights/$(STAGE)/domain/secondary-cdn-domain-name SecondaryCdnHostedZoneId=/bdo-market-insights/$(STAGE)/domain/secondary-cdn-hosted-zone-id
 
 # Built layer artifacts (CommonLayer is nested under PlatformStack, ADR-0032).
 LAYER_PYTHON := .aws-sam/build/PlatformStack/CommonLayer/python
@@ -122,20 +122,36 @@ verify:
 #   make seed-config STAGE=dev
 #   make seed-config STAGE=prod API_DOMAIN_NAME=api.example.com \
 #       ICON_DOMAIN_NAME=icons.example.com PARENT_DOMAIN=example.com ENABLE_DEMO_KEY=true
+#   # Parallel shared front-door + secondary CDN alias (leave primary as-is):
+#   make seed-config STAGE=dev \
+#       SHARED_API_DOMAIN_NAME=api.shared.example.com SHARED_API_BASE_PATH=bdo \
+#       SECONDARY_CDN_DOMAIN_NAME=cdn.shared.example.com \
+#       SECONDARY_CDN_PARENT_DOMAIN=shared.example.com
 seed-config:
 	@set -e; \
 	api="$${API_DOMAIN_NAME:-none}"; icon="$${ICON_DOMAIN_NAME:-none}"; demo="$${ENABLE_DEMO_KEY:-false}"; \
+	shared_api="$${SHARED_API_DOMAIN_NAME:-none}"; shared_path="$${SHARED_API_BASE_PATH:-bdo}"; \
+	sec_cdn="$${SECONDARY_CDN_DOMAIN_NAME:-none}"; \
 	put() { aws ssm put-parameter --region $(AWS_REGION) --overwrite --type String --name "$$1" --value "$$2" >/dev/null; echo "  $$1 = $$2"; }; \
 	echo "seeding SSM deploy config (stage=$(STAGE), region=$(AWS_REGION)):"; \
 	put "/bdo-market-insights/$(STAGE)/domain/api-domain-name"  "$$api"; \
 	put "/bdo-market-insights/$(STAGE)/domain/icon-domain-name" "$$icon"; \
 	put "/bdo-market-insights/$(STAGE)/api-gateway/enable-demo-key"  "$$demo"; \
+	put "/bdo-market-insights/$(STAGE)/domain/shared-api-domain-name" "$$shared_api"; \
+	put "/bdo-market-insights/$(STAGE)/domain/shared-api-base-path" "$$shared_path"; \
+	put "/bdo-market-insights/$(STAGE)/domain/secondary-cdn-domain-name" "$$sec_cdn"; \
 	zone="$${HOSTED_ZONE_ID:-}"; \
 	if [ -z "$$zone" ] && [ -n "$${PARENT_DOMAIN:-}" ]; then \
 	  zone=$$(aws route53 list-hosted-zones-by-name --dns-name "$$PARENT_DOMAIN" --max-items 1 \
 	    --query 'HostedZones[0].Id' --output text | sed 's#/hostedzone/##'); \
 	fi; \
-	put "/bdo-market-insights/$(STAGE)/domain/hosted-zone-id" "$${zone:-none}"
+	put "/bdo-market-insights/$(STAGE)/domain/hosted-zone-id" "$${zone:-none}"; \
+	sec_zone="$${SECONDARY_CDN_HOSTED_ZONE_ID:-}"; \
+	if [ -z "$$sec_zone" ] && [ -n "$${SECONDARY_CDN_PARENT_DOMAIN:-}" ]; then \
+	  sec_zone=$$(aws route53 list-hosted-zones-by-name --dns-name "$$SECONDARY_CDN_PARENT_DOMAIN" --max-items 1 \
+	    --query 'HostedZones[0].Id' --output text | sed 's#/hostedzone/##'); \
+	fi; \
+	put "/bdo-market-insights/$(STAGE)/domain/secondary-cdn-hosted-zone-id" "$${sec_zone:-none}"
 
 # On-demand break-glass access (ADR-0027): deploy an ephemeral t4g.nano + EICE,
 # then open an IAM-authenticated SSH tunnel localhost:$(LOCAL_DB_PORT) -> RDS. For

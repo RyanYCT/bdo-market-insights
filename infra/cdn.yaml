@@ -33,6 +33,22 @@ Parameters:
     Description: >
       Route 53 hosted zone ID for the parent domain (shared infra; ADR-0013).
       Required when CdnDomainName is set.
+  SecondaryCdnDomainName:
+    Type: String
+    Default: 'none'
+    Description: >
+      Optional second CloudFront alias (e.g. cdn.shared.example.com) answered by
+      the same distribution during a domain migration. "none" keeps single-alias
+      behaviour. May live in a different hosted zone than CdnDomainName —
+      see SecondaryCdnHostedZoneId. Resolved from SSM by the parent (ADR-0024).
+  SecondaryCdnHostedZoneId:
+    Type: String
+    Default: 'none'
+    Description: >
+      Route 53 hosted zone ID for SecondaryCdnDomainName (e.g. the shared
+      parent zone). Required when SecondaryCdnDomainName is set. Independent of
+      HostedZoneId so primary and secondary DNS/cert validation can target
+      different zones.
   LogRetentionInDays:
     Type: Number
     Default: 30
@@ -48,6 +64,15 @@ Conditions:
   # Custom domain is opt-in (ADR-0013): "none" -> serve on the CloudFront default
   # domain, no ACM cert / Route 53 record ("none" is the SSM sentinel, ADR-0024).
   HasCdnDomain: !Not [!Equals [!Ref CdnDomainName, 'none']]
+  HasSecondaryCdnDomain: !Not [!Equals [!Ref SecondaryCdnDomainName, 'none']]
+  # CloudFront allows only one ViewerCertificate; any custom alias needs a cert
+  # that covers every alias on the distribution.
+  HasAnyCdnDomain: !Or
+    - !Condition HasCdnDomain
+    - !Condition HasSecondaryCdnDomain
+  HasCdnDomainAndSecondary: !And
+    - !Condition HasCdnDomain
+    - !Condition HasSecondaryCdnDomain
 
 Resources:
   # ──────────────────────────────────────────────
@@ -111,9 +136,20 @@ Resources:
         PriceClass: PriceClass_100
         HttpVersion: http2and3
         IPV6Enabled: true
-        Aliases: !If [HasCdnDomain, [!Ref CdnDomainName], !Ref 'AWS::NoValue']
+        # One alias, two aliases, or none. CloudFront requires every alias be
+        # covered by the single ViewerCertificate below.
+        Aliases: !If
+          - HasCdnDomainAndSecondary
+          - [!Ref CdnDomainName, !Ref SecondaryCdnDomainName]
+          - !If
+            - HasCdnDomain
+            - [!Ref CdnDomainName]
+            - !If
+              - HasSecondaryCdnDomain
+              - [!Ref SecondaryCdnDomainName]
+              - !Ref 'AWS::NoValue'
         ViewerCertificate: !If
-          - HasCdnDomain
+          - HasAnyCdnDomain
           - AcmCertificateArn: !Ref DeliveryCertificate
             SslSupportMethod: sni-only
             MinimumProtocolVersion: TLSv1.2_2021
@@ -199,15 +235,37 @@ Resources:
 
   # Custom domain (opt-in). CloudFront requires the cert in us-east-1; this
   # stack deploys there (samconfig), so an in-stack cert is valid.
+  #
+  # CloudFront attaches exactly one ViewerCertificate. A dual-alias migration
+  # (e.g. cdn.example.com + cdn.shared.example.com) therefore uses ONE ACM cert
+  # with a SubjectAlternativeName for the secondary host, and
+  # DomainValidationOptions that write DNS validation CNAMEs into *each* hosted
+  # zone. A second ACM resource alone cannot be attached as a second viewer cert.
   DeliveryCertificate:
     Type: AWS::CertificateManager::Certificate
-    Condition: HasCdnDomain
+    Condition: HasAnyCdnDomain
     Properties:
-      DomainName: !Ref CdnDomainName
+      DomainName: !If
+        - HasCdnDomain
+        - !Ref CdnDomainName
+        - !Ref SecondaryCdnDomainName
+      SubjectAlternativeNames: !If
+        - HasCdnDomainAndSecondary
+        - [!Ref SecondaryCdnDomainName]
+        - !Ref 'AWS::NoValue'
       ValidationMethod: DNS
-      DomainValidationOptions:
-        - DomainName: !Ref CdnDomainName
-          HostedZoneId: !Ref HostedZoneId
+      DomainValidationOptions: !If
+        - HasCdnDomainAndSecondary
+        - - DomainName: !Ref CdnDomainName
+            HostedZoneId: !Ref HostedZoneId
+          - DomainName: !Ref SecondaryCdnDomainName
+            HostedZoneId: !Ref SecondaryCdnHostedZoneId
+        - !If
+          - HasCdnDomain
+          - - DomainName: !Ref CdnDomainName
+              HostedZoneId: !Ref HostedZoneId
+          - - DomainName: !Ref SecondaryCdnDomainName
+              HostedZoneId: !Ref SecondaryCdnHostedZoneId
 
   DeliveryDnsRecord:
     Type: AWS::Route53::RecordSet
@@ -219,6 +277,17 @@ Resources:
       AliasTarget:
         DNSName: !GetAtt DeliveryDistribution.DomainName
         # Fixed global CloudFront hosted-zone ID (all distributions).
+        HostedZoneId: Z2FDTNDATAQYW2
+
+  SecondaryDeliveryDnsRecord:
+    Type: AWS::Route53::RecordSet
+    Condition: HasSecondaryCdnDomain
+    Properties:
+      HostedZoneId: !Ref SecondaryCdnHostedZoneId
+      Name: !Ref SecondaryCdnDomainName
+      Type: A
+      AliasTarget:
+        DNSName: !GetAtt DeliveryDistribution.DomainName
         HostedZoneId: Z2FDTNDATAQYW2
 
   # ──────────────────────────────────────────────
@@ -336,13 +405,24 @@ Outputs:
       Name: !Sub '${AWS::StackName}-BucketName'
 
   # Public delivery base; append /icons/<id>.png or /catalog/catalog.json.
-  # Custom domain when set, else the CloudFront default domain.
+  # Prefer the primary custom domain (ICON_BASE_URL / catalog artifact); fall
+  # back to secondary only when primary is unset; else the CloudFront default.
+  # During dual-alias migration BaseUrl stays on the primary so stored icon_url
+  # values do not flip until you cut over icon-domain-name itself.
   BaseUrl:
     Description: Public base URL for CDN assets.
     Value: !If
       - HasCdnDomain
       - !Sub 'https://${CdnDomainName}'
-      - !Sub 'https://${DeliveryDistribution.DomainName}'
+      - !If
+        - HasSecondaryCdnDomain
+        - !Sub 'https://${SecondaryCdnDomainName}'
+        - !Sub 'https://${DeliveryDistribution.DomainName}'
+
+  SecondaryBaseUrl:
+    Condition: HasSecondaryCdnDomain
+    Description: Secondary custom-domain base URL (parallel-run alias only).
+    Value: !Sub 'https://${SecondaryCdnDomainName}'
 
   DistributionId:
     Value: !Ref DeliveryDistribution
