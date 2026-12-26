@@ -30,6 +30,7 @@ from aws_lambda_powertools.utilities.typing import LambdaContext
 from pydantic import BaseModel, Field
 
 from bdo_common import dynamo
+from bdo_common.api_path import shared_api_strip_prefixes
 from bdo_common.arsha_client import ArshaClient
 from bdo_common.config import get_settings
 from bdo_common.icons import public_icon_url
@@ -51,7 +52,12 @@ MAX_ITEM_LIMIT = 1000
 logger = Logger()
 tracer = Tracer()
 metrics = Metrics(namespace="BdoMarket")
-app = APIGatewayRestResolver(enable_validation=True)
+# SHARED_API_BASE_PATH is SharedApiBasePath. strip_prefixes removes /bdo only
+# when the mapping injects it; execute-api and root-mapped domains stay on /v1.
+app = APIGatewayRestResolver(
+    enable_validation=True,
+    strip_prefixes=shared_api_strip_prefixes(),
+)
 
 
 class ItemCreate(BaseModel):

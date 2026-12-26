@@ -395,3 +395,25 @@ def test_write_guard_noop_when_unset(
         lambda_context,
     )
     assert resp["statusCode"] == 201
+
+
+def test_get_item_strips_shared_base_path(
+    load_handler: Callable[[str], ModuleType],
+    lambda_context: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Shared-domain mapping injects /bdo; execute-api paths stay unprefixed."""
+    monkeypatch.setenv("SHARED_API_BASE_PATH", "bdo")
+    module = load_handler("item_registry")
+    monkeypatch.setattr(
+        module.dynamo,
+        "get_item",
+        lambda item_id: Item(id=item_id, name="Deboreka Ring"),
+    )
+
+    prefixed = module.handler(_event("GET", "/bdo/v1/items/12094"), lambda_context)
+    unprefixed = module.handler(_event("GET", "/v1/items/12094"), lambda_context)
+
+    assert prefixed["statusCode"] == 200
+    assert unprefixed["statusCode"] == 200
+    assert json.loads(prefixed["body"])["id"] == 12094

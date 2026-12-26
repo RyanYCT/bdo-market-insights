@@ -132,6 +132,12 @@ Globals:
         BDO_REGION: !Ref BdoRegion
         POWERTOOLS_SERVICE_NAME: bdo-market-insights
         POWERTOOLS_METRICS_NAMESPACE: BdoMarket
+        # Shared front-door base path (no leading slash). The API resolvers
+        # strip /<this> from event.path when a custom-domain mapping injects
+        # it; empty/none disables stripping. Independent of whether the
+        # mapping is currently enabled, because strip_prefixes is a no-op
+        # unless the request path actually starts with the prefix.
+        SHARED_API_BASE_PATH: !Ref SharedApiBasePath
 
 Resources:
   # ──────────────────────────────────────────────

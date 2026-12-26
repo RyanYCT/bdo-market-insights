@@ -563,6 +563,25 @@ def test_meta_defaults_api_version_when_unset(
     assert json.loads(resp["body"])["api_version"] == "unknown"
 
 
+def test_meta_strips_shared_base_path(
+    load_handler: Callable[[str], ModuleType],
+    lambda_context: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Shared-domain mapping injects /bdo; execute-api paths stay unprefixed."""
+    monkeypatch.setenv("SHARED_API_BASE_PATH", "bdo")
+    monkeypatch.setenv("ACTIVE_REGIONS", "tw")
+    module = load_handler("market_query")
+    monkeypatch.setattr(module.db, "get_connection", lambda: MagicMock())
+    monkeypatch.setattr(module.RegionRepo, "region_availability", staticmethod(lambda conn: {}))
+
+    prefixed = module.handler(_event("/bdo/v1/meta"), lambda_context)
+    unprefixed = module.handler(_event("/v1/meta"), lambda_context)
+
+    assert prefixed["statusCode"] == 200
+    assert unprefixed["statusCode"] == 200
+
+
 _ENUM_REGIONS = [
     "na", "eu", "sea", "mena", "kr", "ru", "jp", "th", "tw", "sa",
     "console_eu", "console_na", "console_asia",
