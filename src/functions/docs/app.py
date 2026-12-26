@@ -30,9 +30,14 @@ from aws_lambda_powertools.event_handler import (
 )
 from aws_lambda_powertools.utilities.typing import LambdaContext
 
+from bdo_common.api_path import shared_api_strip_prefixes
+
 logger = Logger()
 tracer = Tracer()
-app = APIGatewayRestResolver()
+# Shared front-door mappings inject the base path into event.path
+# (/bdo/v1/openapi.json). Powertools strip_prefixes removes it only when
+# present, so execute-api and a root-mapped exclusive domain still match /v1.
+app = APIGatewayRestResolver(strip_prefixes=shared_api_strip_prefixes())
 
 # Bundled alongside the handler by the SAM makefile build (see ./build.py).
 _SPEC_PATH = Path(__file__).resolve().parent / "openapi.yaml"
@@ -75,9 +80,10 @@ def _load_spec() -> dict[str, Any]:
 def _base_url() -> str:
     """Reconstruct the request's base URL (the prefix in front of ``/v1``).
 
-    Strips the route suffix from the request path so the result works for both
-    the execute-api URL (path ``/<stage>/v1/openapi.json``) and a custom domain
-    mapped at the root (path ``/v1/openapi.json``).
+    Strips the route suffix from the request path so the result works for
+    the execute-api URL (path ``/<stage>/v1/openapi.json``), a custom domain
+    mapped at the root (path ``/v1/openapi.json``), and a shared front-door
+    mapping (path ``/<base>/v1/openapi.json``).
     """
     request = app.current_event.request_context
     headers = app.current_event.headers or {}

@@ -33,6 +33,7 @@ from aws_lambda_powertools.utilities.typing import LambdaContext
 from pydantic import BaseModel
 
 from bdo_common import analytics, db, pricing
+from bdo_common.api_path import shared_api_strip_prefixes
 from bdo_common.insights.models import Period
 from bdo_common.insights.repositories import SummaryRepo
 from bdo_common.models import DailyRow, SnapshotRow
@@ -41,7 +42,12 @@ from bdo_common.repositories import DailyRepo, RegionRepo, SnapshotRepo
 logger = Logger()
 tracer = Tracer()
 metrics = Metrics(namespace="BdoMarket")
-app = APIGatewayRestResolver(enable_validation=True)
+# SHARED_API_BASE_PATH is SharedApiBasePath. strip_prefixes removes /bdo only
+# when the mapping injects it; execute-api and root-mapped domains stay on /v1.
+app = APIGatewayRestResolver(
+    enable_validation=True,
+    strip_prefixes=shared_api_strip_prefixes(),
+)
 
 #: FR-13 hard cap on snapshots returned per request. Sized to fit one item's
 #: full enhancement ladder over the default 168h window: the max-sid item
